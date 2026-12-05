@@ -70,37 +70,38 @@ jobs:
 
           "deb_path=$debPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Upload .deb to Nexus (APT deploy)
-        env:
-          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
-          NEXUS_USER: ${{ secrets.NEXUS_USER }}
-          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
-          DEB_PATH: ${{ steps.pack.outputs.deb_path }}
-        run: |
-          if (-not (Test-Path -LiteralPath $env:DEB_PATH)) {
-            Write-Host "DEB file not found: $env:DEB_PATH"
-            exit 1
-          }
-          $fullDeb = (Resolve-Path -LiteralPath $env:DEB_PATH).Path
-          $bytes = [System.IO.File]::ReadAllBytes($fullDeb)
-          $magic = [System.Text.Encoding]::ASCII.GetString($bytes, 0, 8)
-          Write-Host "DEB size: $($bytes.Length) bytes, header: $magic"
-          if ($magic -ne "!<arch>`n") {
-            Write-Host "Invalid .deb header"
-            exit 1
-          }
+  - name: Upload .deb to Nexus (APT deploy)
+    env:
+      NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+      NEXUS_USER: ${{ secrets.NEXUS_USER }}
+      NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+      DEB_PATH: ${{ steps.pack.outputs.deb_path }}
+    run: |
+      if (-not (Test-Path -LiteralPath $env:DEB_PATH)) {
+        Write-Host "DEB file not found: $env:DEB_PATH"
+        exit 1
+      }
+      $fullDeb = (Resolve-Path -LiteralPath $env:DEB_PATH).Path
+      $bytes = [System.IO.File]::ReadAllBytes($fullDeb)
+      $magic = [System.Text.Encoding]::ASCII.GetString($bytes, 0, 8)
+      Write-Host "DEB size: $($bytes.Length) bytes, header: $magic"
+      if ($magic -ne "!<arch>
+") {
+        Write-Host "Invalid .deb header"
+        exit 1
+      }
 
-          $debName = Split-Path -Leaf $fullDeb
-          $url = "http://$($env:NEXUS_HOST):8081/repository/syspulse/deb/binary/$($env:APT_DIST)/$($env:APT_COMPONENT)/syspulse/binary/amd64/$debName"
-          $curlExe = "$env:SystemRoot\System32\curl.exe"
-          & $curlExe --fail --silent --show-error `
-            --user "$($env:NEXUS_USER):$($env:NEXUS_PASSWORD)" `
-            -H "Content-Type: application/vnd.debian.binary-package" `
-            --upload-file "$fullDeb" `
-            "$url"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Write-Host "Package $debName deployed to Nexus APT repository 'syspulse'."
-
+      $debName = Split-Path -Leaf $fullDeb
+      $url = "http://$($env:NEXUS_HOST):8081/repository/syspulse/"
+      $curlExe = "$env:SystemRoot\System32\curl.exe"
+      & $curlExe --fail --silent --show-error 
+        -X POST 
+        --user "$($env:NEXUS_USER):$($env:NEXUS_PASSWORD)" 
+        -H "Content-Type: application/octet-stream" 
+        --data-binary "@$fullDeb" 
+        "$url"
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      Write-Host "Package $debName deployed to Nexus APT repository 'syspulse'."
       - name: Verify install via apt in Ubuntu container
         env:
           NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
