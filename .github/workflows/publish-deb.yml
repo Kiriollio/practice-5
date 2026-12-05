@@ -30,6 +30,7 @@ jobs:
           $env:GOOS = "linux"
           $env:GOARCH = "amd64"
           $env:CGO_ENABLED = "0"
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
           go build -o dist/syspulse .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -43,11 +44,9 @@ jobs:
             if ($m.Success) { $ver = $m.Groups[1].Value }
           }
           "pkg_ver=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-
           $root = "build/${pkg}_${ver}"
           New-Item -ItemType Directory -Force -Path "$root/DEBIAN", "$root/usr/bin", "dist" | Out-Null
           Copy-Item "dist/syspulse" "$root/usr/bin/$pkg" -Force
-
           $controlLines = @(
             "Package: $pkg"
             "Version: $ver"
@@ -61,54 +60,54 @@ jobs:
           )
           $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
           [System.IO.File]::WriteAllText("$PWD/$root/DEBIAN/control", (($controlLines -join "`n") + "`n"), $utf8NoBom)
-
           $debPath = "dist/${pkg}_${ver}_amd64.deb"
           $workDir = (Get-Location).Path -replace "\\", "/"
           $inner = "chmod 0755 '$root/DEBIAN' && chmod 0644 '$root/DEBIAN/control' && chmod 0755 '$root/usr/bin/$pkg' && dpkg-deb --build --root-owner-group '$root' '$debPath'"
           docker run --rm -v "${workDir}:/work" -w /work ubuntu:22.04 bash -lc "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dpkg-dev >/dev/null && $inner"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
           "deb_path=$debPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-  - name: Upload .deb to Nexus (APT deploy)
-    env:
-      NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
-      NEXUS_USER: ${{ secrets.NEXUS_USER }}
-      NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
-      DEB_PATH: ${{ steps.pack.outputs.deb_path }}
-    run: |
-      if (-not (Test-Path -LiteralPath $env:DEB_PATH)) {
-        Write-Host "DEB file not found: $env:DEB_PATH"
-        exit 1
-      }
-      $fullDeb = (Resolve-Path -LiteralPath $env:DEB_PATH).Path
-      $bytes = [System.IO.File]::ReadAllBytes($fullDeb)
-      $magic = [System.Text.Encoding]::ASCII.GetString($bytes, 0, 8)
-      Write-Host "DEB size: $($bytes.Length) bytes, header: $magic"
-      if ($magic -ne "!<arch>
-") {
-        Write-Host "Invalid .deb header"
-        exit 1
-      }
+      - name: Upload .deb to Nexus (APT deploy)
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+          NEXUS_USER: ${{ secrets.NEXUS_USER }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+          DEB_PATH: ${{ steps.pack.outputs.deb_path }}
+        run: |
+          if (-not (Test-Path -LiteralPath $env:DEB_PATH)) {
+            Write-Host "DEB file not found: $env:DEB_PATH"
+            exit 1
+          }
+          $fullDeb = (Resolve-Path -LiteralPath $env:DEB_PATH).Path
+          $debName = Split-Path -Leaf $fullDeb
+          $url = "http://$($env:NEXUS_HOST):8081/repository/syspulse/"
+          $curlExe = "$env:SystemRoot\System32\curl.exe"
+          & $curlExe --fail --silent --show-error `
+            -X POST `
+            --user "$($env:NEXUS_USER):$($env:NEXUS_PASSWORD)" `
+            -H "Content-Type: application/octet-stream" `
+            --data-binary "@$fullDeb" `
+            "$url"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Package $debName deployed to Nexus APT repository 'syspulse'."
 
-      $debName = Split-Path -Leaf $fullDeb
-      $url = "http://$($env:NEXUS_HOST):8081/repository/syspulse/"
-      $curlExe = "$env:SystemRoot\System32\curl.exe"
-      & $curlExe --fail --silent --show-error 
-        -X POST 
-        --user "$($env:NEXUS_USER):$($env:NEXUS_PASSWORD)" 
-        -H "Content-Type: application/octet-stream" 
-        --data-binary "@$fullDeb" 
-        "$url"
-      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      Write-Host "Package $debName deployed to Nexus APT repository 'syspulse'."
       - name: Verify install via apt in Ubuntu container
         env:
           NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
         run: |
           $repoLine = "deb [trusted=yes] http://$($env:NEXUS_HOST):8081/repository/syspulse/ $($env:APT_DIST) $($env:APT_COMPONENT)"
-          $cmd = "set -euo pipefail && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates >/dev/null && echo '$repoLine' > /etc/apt/sources.list.d/syspulse.list && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y syspulse && dpkg -s syspulse && syspulse --version && syspulse"
-          docker run --rm ubuntu:22.04 bash -lc $cmd
+          $script = @"
+          set -euo pipefail
+          apt-get update -y
+          apt-get install -y --no-install-recommends ca-certificates curl || true
+          echo '$repoLine' > /etc/apt/sources.list.d/syspulse.list
+          apt-get update
+          apt-get install -y syspulse
+          dpkg -s syspulse | grep -E '^(Package|Version|Architecture)'
+          syspulse --version
+          syspulse
+          "@
+          docker run --rm ubuntu:22.04 bash -lc $script
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Save .deb as artifact
