@@ -91,26 +91,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host "Package $debName deployed to Nexus APT repository 'syspulse'."
 
-         - name: Verify install via apt in Ubuntu container
-     env:
-       NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
-     run: |
-       $containerHost = if ($env:NEXUS_HOST -in @("127.0.0.1", "localhost")) { "host.docker.internal" } else { $env:NEXUS_HOST }
-       $repoLine = "deb [trusted=yes] http://${containerHost}:8081/repository/syspulse/ $($env:APT_DIST) $($env:APT_COMPONENT)"
-       $script = @"
-       set -euo pipefail
-       apt-get update -y
-       apt-get install -y --no-install-recommends ca-certificates curl || true
-       echo '$repoLine' > /etc/apt/sources.list.d/syspulse.list
-       apt-get update
-       apt-get install -y syspulse
-       dpkg -s syspulse | grep -E '^(Package|Version|Architecture)'
-       syspulse --version
-       syspulse
-       "@
-       $script = $script -replace "`r`n", "`n"
-       docker run --rm ubuntu:22.04 bash -lc $script
-       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify install via apt in Ubuntu container
+        env:
+          NEXUS_HOST: ${{ secrets.NEXUS_HOST }}
+        run: |
+          $containerHost = if ($env:NEXUS_HOST -in @("127.0.0.1", "localhost")) { "host.docker.internal" } else { $env:NEXUS_HOST }
+          $repoLine = "deb [trusted=yes] http://${containerHost}:8081/repository/syspulse/ $($env:APT_DIST) $($env:APT_COMPONENT)"
+          $script = @"
+set -euo pipefail
+apt-get update -y
+apt-get install -y --no-install-recommends ca-certificates curl || true
+echo '$repoLine' > /etc/apt/sources.list.d/syspulse.list
+apt-get update
+apt-get install -y syspulse
+dpkg -s syspulse | grep -E '^(Package|Version|Architecture)'
+syspulse --version
+syspulse
+"@
+          $script = $script -replace "`r`n", "`n"
+          docker run --rm ubuntu:22.04 bash -lc $script
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Save .deb as artifact
         if: always()
